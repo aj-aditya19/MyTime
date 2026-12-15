@@ -18,7 +18,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void initState() {
     super.initState();
-    _idleMinutes = (widget.tracker.idleLimitSeconds / 60).clamp(1, 15).toDouble();
+    _idleMinutes =
+        (widget.tracker.idleLimitSeconds / 60).clamp(1, 15).toDouble();
     launchAtStartup.isEnabled().then((v) {
       if (mounted) setState(() => _startup = v);
     });
@@ -49,7 +50,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
               },
             ),
             const SizedBox(height: 12),
-            Text('Stop counting after ${_idleMinutes.round()} min without keyboard/mouse'),
+            Text(
+                'Stop counting after ${_idleMinutes.round()} min without keyboard/mouse'),
             Slider(
               min: 1,
               max: 15,

@@ -1,14 +1,25 @@
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../app_info.dart';
+import '../models/usage_data.dart';
 import '../services/tracker.dart';
+import 'apps_page.dart';
+import 'overview_page.dart';
 import 'settings_dialog.dart';
 
+/// App shell: sidebar + top bar + the selected page.
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.tracker});
+  const Dashboard({
+    super.key,
+    required this.tracker,
+    required this.themeMode,
+    required this.onThemeChanged,
+  });
+
   final Tracker tracker;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeChanged;
 
   @override
   State<Dashboard> createState() => _DashboardState();
@@ -16,10 +27,10 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> {
   final _fmt = DateFormat('yyyy-MM-dd');
+  int _page = 0;
   int _days = 1;
-  Map<String, int> _totals = {};
-  Map<String, int> _daily = {};
-  Map<String, String> _overrides = {};
+  UsageData _data =
+      UsageData(days: 1, totals: const {}, daily: const {}, overrides: const {});
 
   @override
   void initState() {
@@ -43,464 +54,370 @@ class _DashboardState extends State<Dashboard> {
     final overrides = await db.categoryOverrides();
     if (!mounted) return;
     setState(() {
-      _totals = totals;
-      _daily = daily;
-      _overrides = overrides;
+      _data = UsageData(
+          days: _days, totals: totals, daily: daily, overrides: overrides);
     });
   }
 
-  String _catOf(String app) => _overrides[app] ?? defaultCategory(app);
+  Future<void> _setCategory(String app, String category) async {
+    await widget.tracker.db.setCategory(app, category);
+    await _load();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final apps = _totals.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final total = apps.fold<int>(0, (s, e) => s + e.value);
-
-    final catTotals = <String, int>{};
-    for (final e in apps) {
-      final c = _catOf(e.key);
-      catTotals[c] = (catTotals[c] ?? 0) + e.value;
-    }
-    final cats = catTotals.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-
+    final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            _header(context),
-            const SizedBox(height: 16),
-            SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 1, label: Text('Today')),
-                ButtonSegment(value: 7, label: Text('7 days')),
-                ButtonSegment(value: 30, label: Text('30 days')),
-              ],
-              selected: {_days},
-              onSelectionChanged: (s) {
-                setState(() => _days = s.first);
-                _load();
-              },
-            ),
-            const SizedBox(height: 16),
-            if (apps.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 80),
-                child: Center(
-                  child: Text(
-                      'No data yet - keep the app running and use your PC for a minute.'),
-                ),
-              )
-            else ...[
-              _statRow(total, apps, cats),
-              const SizedBox(height: 16),
-              _chartsRow(apps, cats),
-              if (_days > 1) ...[
-                const SizedBox(height: 16),
-                _dailyCard(),
-              ],
-              const SizedBox(height: 16),
-              _appList(apps),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ---- header ------------------------------------------------------------
-
-  Widget _header(BuildContext context) {
-    return Row(
-      children: [
-        Text('Time Tracker',
-            style: Theme.of(context)
-                .textTheme
-                .headlineMedium
-                ?.copyWith(fontWeight: FontWeight.bold)),
-        const SizedBox(width: 16),
-        ValueListenableBuilder<bool>(
-          valueListenable: widget.tracker.paused,
-          builder: (_, paused, __) => ValueListenableBuilder<String?>(
-            valueListenable: widget.tracker.currentApp,
-            builder: (_, app, __) {
-              final label = paused
-                  ? 'Paused'
-                  : app == null
-                      ? 'Idle'
-                      : 'Now: ${displayName(app)}';
-              return Chip(
-                avatar: Icon(
-                  paused
-                      ? Icons.pause_circle
-                      : app == null
-                          ? Icons.bedtime
-                          : Icons.fiber_manual_record,
-                  size: 16,
-                  color: paused || app == null ? Colors.grey : Colors.green,
-                ),
-                label: Text(label),
-              );
-            },
-          ),
-        ),
-        const Spacer(),
-        ValueListenableBuilder<bool>(
-          valueListenable: widget.tracker.paused,
-          builder: (_, paused, __) => IconButton(
-            tooltip: paused ? 'Resume tracking' : 'Pause tracking',
-            icon: Icon(paused ? Icons.play_arrow : Icons.pause),
-            onPressed: () => widget.tracker.setPaused(!paused),
-          ),
-        ),
-        IconButton(
-          tooltip: 'Settings',
-          icon: const Icon(Icons.settings),
-          onPressed: () => showDialog(
-            context: context,
-            builder: (_) => SettingsDialog(tracker: widget.tracker),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // ---- stats -------------------------------------------------------------
-
-  Widget _statRow(int total, List<MapEntry<String, int>> apps,
-      List<MapEntry<String, int>> cats) {
-    return Row(
-      children: [
-        Expanded(
-            child: _StatCard(
-                icon: Icons.timer_outlined,
-                label: 'Total tracked',
-                value: fmtDuration(total))),
-        const SizedBox(width: 12),
-        Expanded(
-            child: _StatCard(
-                icon: Icons.apps,
-                label: 'Top app',
-                value:
-                    '${displayName(apps.first.key)} - ${fmtDuration(apps.first.value)}')),
-        const SizedBox(width: 12),
-        Expanded(
-            child: _StatCard(
-                icon: Icons.category_outlined,
-                label: 'Top category',
-                value: '${cats.first.key} - ${fmtDuration(cats.first.value)}')),
-      ],
-    );
-  }
-
-  // ---- charts ------------------------------------------------------------
-
-  Widget _chartsRow(List<MapEntry<String, int>> apps,
-      List<MapEntry<String, int>> cats) {
-    final pie = _card(
-      title: 'By category',
-      child: SizedBox(
-        height: 260,
-        child: Row(
-          children: [
-            Expanded(
-              child: PieChart(PieChartData(
-                sectionsSpace: 2,
-                centerSpaceRadius: 40,
-                sections: [
-                  for (final c in cats)
-                    PieChartSectionData(
-                      value: c.value.toDouble(),
-                      color: categoryColor(c.key),
-                      radius: 60,
-                      title: '',
-                    ),
-                ],
-              )),
-            ),
-            const SizedBox(width: 12),
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final c in cats)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                                color: categoryColor(c.key),
-                                shape: BoxShape.circle)),
-                        const SizedBox(width: 8),
-                        Text('${c.key}  ${fmtDuration(c.value)}'),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-
-    final top = apps.take(6).toList();
-    final bars = _card(
-      title: 'Top apps',
-      child: SizedBox(
-        height: 260,
-        child: BarChart(BarChartData(
-          gridData: const FlGridData(show: false),
-          borderData: FlBorderData(show: false),
-          titlesData: FlTitlesData(
-            leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            bottomTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 40,
-                getTitlesWidget: (value, meta) {
-                  final i = value.toInt();
-                  if (i < 0 || i >= top.length) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      displayName(top[i].key),
-                      style: const TextStyle(fontSize: 11),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-          barTouchData: BarTouchData(
-            touchTooltipData: BarTouchTooltipData(
-              getTooltipItem: (group, gi, rod, ri) => BarTooltipItem(
-                fmtDuration((rod.toY * 3600).round()),
-                const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-          barGroups: [
-            for (var i = 0; i < top.length; i++)
-              BarChartGroupData(x: i, barRods: [
-                BarChartRodData(
-                  toY: top[i].value / 3600.0,
-                  width: 28,
-                  color: categoryColor(_catOf(top[i].key)),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
-                ),
-              ]),
-          ],
-        )),
-      ),
-    );
-
-    return LayoutBuilder(builder: (context, c) {
-      if (c.maxWidth >= 900) {
+      backgroundColor: cs.surface,
+      body: LayoutBuilder(builder: (context, c) {
+        final compact = c.maxWidth < 980;
         return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: pie),
-            const SizedBox(width: 12),
-            Expanded(child: bars),
-          ],
-        );
-      }
-      return Column(children: [pie, const SizedBox(height: 12), bars]);
-    });
-  }
-
-  Widget _dailyCard() {
-    final now = DateTime.now();
-    final days = [
-      for (var i = _days - 1; i >= 0; i--) now.subtract(Duration(days: i)),
-    ];
-    return _card(
-      title: 'Per day',
-      child: SizedBox(
-        height: 200,
-        child: BarChart(BarChartData(
-          gridData: const FlGridData(show: false),
-          borderData: FlBorderData(show: false),
-          titlesData: FlTitlesData(
-            leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            bottomTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 28,
-                getTitlesWidget: (value, meta) {
-                  final i = value.toInt();
-                  if (i < 0 || i >= days.length) return const SizedBox.shrink();
-                  if (_days > 7 && i % 5 != 0) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(DateFormat(_days > 7 ? 'd MMM' : 'E')
-                        .format(days[i]),
-                        style: const TextStyle(fontSize: 11)),
-                  );
-                },
-              ),
+            _Sidebar(
+              tracker: widget.tracker,
+              page: _page,
+              compact: compact,
+              onSelect: (i) => setState(() => _page = i),
             ),
-          ),
-          barTouchData: BarTouchData(
-            touchTooltipData: BarTouchTooltipData(
-              getTooltipItem: (group, gi, rod, ri) => BarTooltipItem(
-                fmtDuration((rod.toY * 3600).round()),
-                const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-          barGroups: [
-            for (var i = 0; i < days.length; i++)
-              BarChartGroupData(x: i, barRods: [
-                BarChartRodData(
-                  toY: (_daily[_fmt.format(days[i])] ?? 0) / 3600.0,
-                  width: _days > 7 ? 8 : 24,
-                  color: Theme.of(context).colorScheme.primary,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
-                ),
-              ]),
-          ],
-        )),
-      ),
-    );
-  }
-
-  // ---- app list ----------------------------------------------------------
-
-  Widget _appList(List<MapEntry<String, int>> apps) {
-    final max = apps.first.value.toDouble();
-    return _card(
-      title: 'All apps',
-      child: Column(
-        children: [
-          for (final e in apps)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
+            Expanded(
+              child: Column(
                 children: [
-                  SizedBox(
-                    width: 190,
-                    child: Text(displayName(e.key),
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w500)),
+                  _TopBar(
+                    title: _page == 0 ? 'Overview' : 'Apps',
+                    days: _days,
+                    onDaysChanged: (d) {
+                      setState(() => _days = d);
+                      _load();
+                    },
+                    themeMode: widget.themeMode,
+                    onThemeChanged: widget.onThemeChanged,
+                    onSettings: () => showDialog(
+                      context: context,
+                      builder: (_) => SettingsDialog(tracker: widget.tracker),
+                    ),
                   ),
                   Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        minHeight: 10,
-                        value: max == 0 ? 0 : e.value / max,
-                        color: categoryColor(_catOf(e.key)),
-                        backgroundColor:
-                            Theme.of(context).colorScheme.surfaceContainerHighest,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      child: KeyedSubtree(
+                        key: ValueKey(_page),
+                        child: _page == 0
+                            ? OverviewPage(data: _data)
+                            : AppsPage(
+                                data: _data,
+                                onCategoryChanged: _setCategory,
+                              ),
                       ),
                     ),
                   ),
-                  SizedBox(
-                    width: 80,
-                    child: Text(fmtDuration(e.value), textAlign: TextAlign.right),
-                  ),
-                  const SizedBox(width: 12),
-                  PopupMenuButton<String>(
-                    tooltip: 'Change category',
-                    onSelected: (c) async {
-                      await widget.tracker.db.setCategory(e.key, c);
-                      _load();
-                    },
-                    itemBuilder: (_) => [
-                      for (final c in categories)
-                        PopupMenuItem(value: c, child: Text(c)),
-                    ],
-                    child: Chip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: CircleAvatar(
-                          radius: 5, backgroundColor: categoryColor(_catOf(e.key))),
-                      label: Text(_catOf(e.key)),
-                    ),
-                  ),
                 ],
               ),
             ),
-        ],
-      ),
+          ],
+        );
+      }),
     );
   }
+}
 
-  Widget _card({required String title, required Widget child}) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Theme.of(context).dividerColor),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title,
-                style: Theme.of(context)
-                    .textTheme
-                    .titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            child,
-          ],
-        ),
+// ---------------------------------------------------------------------------
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.title,
+    required this.days,
+    required this.onDaysChanged,
+    required this.themeMode,
+    required this.onThemeChanged,
+    required this.onSettings,
+  });
+
+  final String title;
+  final int days;
+  final ValueChanged<int> onDaysChanged;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeChanged;
+  final VoidCallback onSettings;
+
+  String _subtitle() {
+    final now = DateTime.now();
+    if (days == 1) return DateFormat('EEEE, d MMMM').format(now);
+    final from = now.subtract(Duration(days: days - 1));
+    return '${DateFormat('d MMM').format(from)} - ${DateFormat('d MMM').format(now)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final themeIcon = switch (themeMode) {
+      ThemeMode.light => Icons.light_mode_rounded,
+      ThemeMode.dark => Icons.dark_mode_rounded,
+      ThemeMode.system => Icons.brightness_auto_rounded,
+    };
+    final nextTheme = switch (themeMode) {
+      ThemeMode.system => ThemeMode.light,
+      ThemeMode.light => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.system,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 22, 20, 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 2),
+                Text(_subtitle(), style: TextStyle(color: cs.onSurfaceVariant)),
+              ],
+            ),
+          ),
+          SegmentedButton<int>(
+            showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(visualDensity: VisualDensity.compact),
+            segments: const [
+              ButtonSegment(value: 1, label: Text('Today')),
+              ButtonSegment(value: 7, label: Text('7 days')),
+              ButtonSegment(value: 30, label: Text('30 days')),
+            ],
+            selected: {days},
+            onSelectionChanged: (s) => onDaysChanged(s.first),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Theme: ${themeMode.name}',
+            icon: Icon(themeIcon),
+            onPressed: () => onThemeChanged(nextTheme),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: onSettings,
+          ),
+        ],
       ),
     );
   }
 }
 
-class _StatCard extends StatelessWidget {
-  const _StatCard(
-      {required this.icon, required this.label, required this.value});
-  final IconData icon;
-  final String label;
-  final String value;
+// ---------------------------------------------------------------------------
+
+class _Sidebar extends StatelessWidget {
+  const _Sidebar({
+    required this.tracker,
+    required this.page,
+    required this.compact,
+    required this.onSelect,
+  });
+
+  final Tracker tracker;
+  final int page;
+  final bool compact;
+  final ValueChanged<int> onSelect;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Theme.of(context).dividerColor),
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: compact ? 76 : 232,
+      padding: EdgeInsets.fromLTRB(compact ? 12 : 16, 24, compact ? 12 : 16, 16),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        border: Border(
+            right: BorderSide(color: cs.outlineVariant.withOpacity(0.5))),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Icon(icon, size: 28, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: Theme.of(context).textTheme.bodySmall),
-                  const SizedBox(height: 2),
-                  Text(value,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(fontWeight: FontWeight.bold)),
-                ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment:
+                compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                      colors: [cs.primary, cs.tertiary],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.timelapse_rounded, color: cs.onPrimary),
               ),
-            ),
-          ],
+              if (!compact) ...[
+                const SizedBox(width: 12),
+                const Text('Time Tracker',
+                    style:
+                        TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              ],
+            ],
+          ),
+          const SizedBox(height: 28),
+          _NavTile(
+              icon: Icons.dashboard_rounded,
+              label: 'Overview',
+              selected: page == 0,
+              compact: compact,
+              onTap: () => onSelect(0)),
+          const SizedBox(height: 6),
+          _NavTile(
+              icon: Icons.apps_rounded,
+              label: 'Apps',
+              selected: page == 1,
+              compact: compact,
+              onTap: () => onSelect(1)),
+          const Spacer(),
+          _StatusCard(tracker: tracker, compact: compact),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavTile extends StatelessWidget {
+  const _NavTile({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.compact,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
+    final tile = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          height: 46,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 14),
+          decoration: BoxDecoration(
+            color: selected ? cs.primaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            mainAxisAlignment:
+                compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+            children: [
+              Icon(icon, color: fg, size: 22),
+              if (!compact) ...[
+                const SizedBox(width: 12),
+                Text(label,
+                    style: TextStyle(
+                        color: fg,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500)),
+              ],
+            ],
+          ),
         ),
+      ),
+    );
+    return compact ? Tooltip(message: label, child: tile) : tile;
+  }
+}
+
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({required this.tracker, required this.compact});
+  final Tracker tracker;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return ValueListenableBuilder<bool>(
+      valueListenable: tracker.paused,
+      builder: (_, paused, __) => ValueListenableBuilder<String?>(
+        valueListenable: tracker.currentApp,
+        builder: (_, app, __) {
+          final String status;
+          final Color dot;
+          if (paused) {
+            status = 'Paused';
+            dot = Colors.orange;
+          } else if (app == null) {
+            status = 'Idle';
+            dot = cs.outline;
+          } else {
+            status = 'Tracking';
+            dot = Colors.green;
+          }
+
+          if (compact) {
+            return Column(
+              children: [
+                Tooltip(
+                  message: app == null ? status : '$status: ${displayName(app)}',
+                  child: Icon(Icons.circle, size: 12, color: dot),
+                ),
+                const SizedBox(height: 8),
+                IconButton(
+                  tooltip: paused ? 'Resume tracking' : 'Pause tracking',
+                  icon: Icon(paused
+                      ? Icons.play_arrow_rounded
+                      : Icons.pause_rounded),
+                  onPressed: () => tracker.setPaused(!paused),
+                ),
+              ],
+            );
+          }
+
+          return Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHighest.withOpacity(0.6),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.circle, size: 10, color: dot),
+                    const SizedBox(width: 8),
+                    Text(status,
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  app == null ? 'Waiting for activity' : displayName(app),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => tracker.setPaused(!paused),
+                    icon: Icon(paused
+                        ? Icons.play_arrow_rounded
+                        : Icons.pause_rounded),
+                    label: Text(paused ? 'Resume' : 'Pause'),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
