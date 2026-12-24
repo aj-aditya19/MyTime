@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "C:/Users/USER/Downloads/time_tracker_flutter/time_tracker/windows"
+    "cmake.sourceDirectory": "C:/Users/USER/Downloads/time_tracker_flutter/time_tracker/windows",
+    "java.configuration.updateBuildConfiguration": "interactive"
 }

@@ -1,54 +1,90 @@
-# Time Tracker (Flutter, Windows)
+# TimeTracker - Windows + Android + Chrome, synced with Firebase
 
-Tracks how long each app is in the foreground (Chrome, VS Code, ...) and shows it on a dashboard.
+One account (email + password) for all three:
 
-## Features
-- Tracks the active window every second via Win32 (through `win32` + FFI)
-- Pauses counting when you are idle (no keyboard/mouse; adjustable 1-15 min)
-- SQLite storage (`usage.db` in the app support folder)
-- Dashboard: today / 7 days / 30 days, category pie chart, top-apps bar chart, per-day chart, full app list
-- Auto-categories (Coding, Browsing, ...) that you can change per app
-- System tray: close button hides to tray, right-click for Open / Pause / Quit
-- Optional "Start with Windows" (starts hidden in the tray)
+| Part                             | What it tracks                     | Folder              |
+| -------------------------------- | ---------------------------------- | ------------------- |
+| Windows app (Flutter)            | every app in front, incl. games    | `app/`              |
+| Android app (Flutter, same code) | screen time per app (Usage Access) | `app/`              |
+| Chrome extension                 | time per website                   | `chrome_extension/` |
 
-## Prerequisites
-- Flutter SDK (stable) with Windows desktop enabled: `flutter config --enable-windows-desktop`
-- Visual Studio 2022 with the **Desktop development with C++** workload
-- Run `flutter doctor` and make sure Windows is green
+Every device uploads its own totals to Firestore. Every device can then show
+**all devices together** (or one device at a time), for Today / 7 days / 30 days.
+Sign in on a new device and the full history is fetched from the cloud.
 
-## Setup
-This folder has `lib/`, `assets/` and `pubspec.yaml`. Generate the Windows runner around them:
+---
+
+## 1. Firebase setup (5 minutes, free Spark plan is enough)
+
+1. https://console.firebase.google.com -> **Add project**.
+2. **Build -> Authentication -> Get started -> Sign-in method -> Email/Password -> Enable**.
+3. **Build -> Firestore Database -> Create database** (production mode, pick a nearby region, e.g. asia-south1).
+4. Firestore -> **Rules** tab -> paste `firebase/firestore.rules` -> **Publish**.
+5. **Project settings (gear) -> General**: copy **Project ID** and **Web API Key**.
+   (If no Web API Key is shown: "Your apps" -> add a Web app -> copy the `apiKey`.)
+6. Paste them into BOTH:
+   - `app/lib/config.dart`
+   - `chrome_extension/config.js`
+
+> The apps talk to Firebase over its REST API (no native Firebase SDK), so the
+> same code runs on Windows and Android and the extension needs no build step.
+> If you restricted the API key in Google Cloud, allow "Identity Toolkit API" and
+> "Token Service API" and do not add HTTP-referrer restrictions.
+
+## 2. Windows + Android app
+
+Needs Flutter (stable 3.24 or newer). Windows also needs Visual Studio 2022
+("Desktop development with C++").
 
 ```bash
 mkdir time_tracker && cd time_tracker
-flutter create --platforms=windows --project-name time_tracker .
-# now copy lib/, assets/ and pubspec.yaml from this download over the generated ones
+flutter create --platforms=windows,android --project-name time_tracker .
+# copy over the generated project:  app/lib  app/assets  app/pubspec.yaml
+# Windows icon: platform_icons/windows/runner/resources/app_icon.ico -> windows/runner/resources/
 flutter pub get
 flutter run -d windows
 ```
 
-Release build:
+### Android extras (one time)
 
-```bash
-flutter build windows --release
-# output: build/windows/x64/runner/Release/time_tracker.exe
-```
+1. Replace `android/app/src/main/kotlin/.../MainActivity.kt` with
+   `android_native/MainActivity.kt` (keep your own `package ...` line).
+2. Add the 3 permission lines from `android_native/AndroidManifest_additions.xml`
+   to `android/app/src/main/AndroidManifest.xml` (and the `xmlns:tools` attribute).
+3. Copy `platform_icons/android/app/src/main/res/*` into `android/app/src/main/res/`.
+4. `flutter run -d <your phone>` or `flutter build apk --release`.
+5. On first launch tap **Allow** in the banner and enable _Usage access_ for TimeTracker.
 
-## Notes / limitations
-- Windows Store (UWP) apps all show as "Windows apps (UWP)" because they run under `ApplicationFrameHost.exe`.
-- Elevated (admin) windows can't be read from a non-admin process, so they're skipped.
-- Chrome is tracked as one app. Per-site/per-tab tracking needs a Chrome extension or reading window titles - a good next feature.
+## 3. Chrome extension
 
-## Structure
-```
-lib/
-  main.dart                 window, tray, autostart, theme
-  app_info.dart             friendly names, categories, colors, formatting
-  services/
-    win_foreground.dart     Win32: foreground app + idle time
-    tracker.dart            1s polling loop, buffered writes
-    database.dart           SQLite
-  ui/
-    dashboard.dart          charts + app list
-    settings_dialog.dart    startup + idle limit
-```
+1. Open `chrome://extensions`, switch on **Developer mode**.
+2. **Load unpacked** -> select the `chrome_extension` folder.
+3. Click the extension icon -> sign in with the same email and password.
+
+Tip: pin it to the toolbar. The tab icon in the popup opens a bigger view.
+
+---
+
+## How sync works
+
+- Each device writes its own document `users/{uid}/days/{day}_{deviceId}` containing
+  `{ app: seconds }`. It overwrites only its own document with absolute totals, so
+  syncing twice never double counts.
+- Windows: pushes today + yesterday every minute; the first time you sign in it
+  uploads your whole local history.
+- Android: reads the last 7 days from the OS and uploads them; older days are
+  already in the cloud from earlier syncs (phones only keep about a week).
+- Chrome: tracks the focused tab's site, uploads every 2 minutes.
+- Category changes (e.g. set an app to Gaming) are stored in the cloud too.
+
+## Notes and limits
+
+- Chrome counts only while a Chrome window is focused and you are active (or a tab
+  is playing audio). Incognito windows are never tracked.
+- Android: Google Play restricts `QUERY_ALL_PACKAGES`; fine for personal use,
+  but remove it if you ever publish (app names then fall back to package names).
+- Sign-in tokens are kept in the app's local database / extension storage.
+- Email addresses are not verified; password reset emails work.
+- iOS is not supported (iOS does not allow reading other apps' usage).
+- Windows: fullscreen games keep counting without keyboard input (gamepad, cutscenes),
+  and anti-cheat protected games are tracked by their window title.
