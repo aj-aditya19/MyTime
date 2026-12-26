@@ -1,17 +1,21 @@
-const kFirebaseApiKey = 'YOUR_WEB_API_KEY';
-const kFirebaseProjectId = 'YOUR_PROJECT_ID';
+const kFirebaseApiKey = '';
+const kFirebaseProjectId = '';
 
 String? get firebaseConfigProblem {
   final missing = <String>[];
-  if (kFirebaseApiKey.trim().isEmpty || kFirebaseApiKey == 'YOUR_WEB_API_KEY') {
-    missing.add('kFirebaseApiKey');
+
+  if (kFirebaseApiKey.trim().isEmpty || kFirebaseApiKey == '') {
+    missing.add('Firebase API Key');
   }
-  if (kFirebaseProjectId.trim().isEmpty ||
-      kFirebaseProjectId == 'YOUR_PROJECT_ID') {
-    missing.add('kFirebaseProjectId');
+
+  if (kFirebaseProjectId.trim().isEmpty || kFirebaseProjectId == '') {
+    missing.add('Firebase Project ID');
   }
-  if (missing.isEmpty) return null;
-  return 'Still missing in lib/config.dart: ${missing.join(' and ')}';
+  if (missing.isEmpty) {
+    return 'Missing configuration: ${missing.join(', ')}';
+  }
+
+  return null;
 }
 
 bool get firebaseConfigured => firebaseConfigProblem == null;

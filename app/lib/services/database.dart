@@ -19,8 +19,8 @@ class UsageDb {
             'CREATE TABLE usage(day TEXT, app TEXT, seconds INTEGER, PRIMARY KEY(day, app))');
         await db.execute(
             'CREATE TABLE categories(app TEXT PRIMARY KEY, category TEXT)');
-        await db.execute(
-            'CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
+        await db
+            .execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
       },
     );
     return UsageDb._(db);
@@ -60,13 +60,44 @@ class UsageDb {
       _db.query('usage', where: 'day BETWEEN ? AND ?', whereArgs: [from, to]);
 
   Future<List<String>> allDays() async {
-    final rows = await _db.rawQuery('SELECT DISTINCT day FROM usage ORDER BY day');
+    final rows =
+        await _db.rawQuery('SELECT DISTINCT day FROM usage ORDER BY day');
     return [for (final r in rows) r['day'] as String];
   }
 
   Future<Map<String, int>> appsForDay(String day) async {
     final rows = await _db.query('usage', where: 'day = ?', whereArgs: [day]);
-    return {for (final r in rows) r['app'] as String: (r['seconds'] as int?) ?? 0};
+    return {
+      for (final r in rows) r['app'] as String: (r['seconds'] as int?) ?? 0
+    };
+  }
+
+  // ---- tracker lock ------------------------------------------------------
+
+  /// Only one running copy of the app may record time. Returns true when
+  /// [pid] is that copy. A copy silent for 15 seconds loses its turn.
+  Future<bool> claimTracker(int pid) => _db.transaction((txn) async {
+        final rows = await txn
+            .query('settings', where: 'key = ?', whereArgs: ['tracker_owner']);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (rows.isNotEmpty) {
+          final parts = '${rows.first['value']}'.split('|');
+          final owner = int.tryParse(parts.first);
+          final seen = int.tryParse(parts.last) ?? 0;
+          if (owner != pid && now - seen < 15000) return false;
+        }
+        await txn.insert(
+          'settings',
+          {'key': 'tracker_owner', 'value': '$pid|$now'},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        return true;
+      }, exclusive: true);
+
+  Future<void> releaseTracker(int pid) async {
+    await _db.delete('settings',
+        where: 'key = ? AND value LIKE ?',
+        whereArgs: ['tracker_owner', '$pid|%']);
   }
 
   // ---- categories --------------------------------------------------------
@@ -93,7 +124,8 @@ class UsageDb {
   }
 
   Future<String?> getSetting(String key) async {
-    final rows = await _db.query('settings', where: 'key = ?', whereArgs: [key]);
+    final rows =
+        await _db.query('settings', where: 'key = ?', whereArgs: [key]);
     return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 

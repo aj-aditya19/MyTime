@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show pid;
 
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
@@ -74,7 +75,8 @@ class Tracker {
     var deltaMs = now.difference(_last).inMilliseconds;
     _last = now;
     if (deltaMs <= 0) return;
-    if (deltaMs > 5000) deltaMs = 1000; // sleep / hibernate: don't credit the gap
+    if (deltaMs > 5000)
+      deltaMs = 1000; // sleep / hibernate: don't credit the gap
 
     if (paused.value) {
       currentApp.value = null;
@@ -108,19 +110,41 @@ class Tracker {
     _pendingMs[key] = (_pendingMs[key] ?? 0) + deltaMs;
   }
 
-  Future<void> flush() async {
+  Future<void>? _flushing;
+
+  /// Timer, sync and quit all call this; never run two writes at once
+  /// (that counted the same seconds twice).
+  Future<void> flush() {
+    return _flushing ??= _write().whenComplete(() {
+      _flushing = null;
+    });
+  }
+
+  Future<void> _write() async {
     var wrote = false;
-    final snapshot = Map<String, int>.of(_pendingMs);
-    for (final e in snapshot.entries) {
-      final secs = e.value ~/ 1000;
-      if (secs == 0) continue;
-      // subtract BEFORE awaiting so ticks during the write aren't lost
-      _pendingMs[e.key] = (_pendingMs[e.key] ?? 0) - secs * 1000;
-      final i = e.key.indexOf('|');
-      await db.addSeconds(e.key.substring(0, i), e.key.substring(i + 1), secs);
-      wrote = true;
+    try {
+      if (!await db.claimTracker(pid)) {
+        _pendingMs.clear(); // another copy of the app is already counting
+        return;
+      }
+      for (final key in _pendingMs.keys.toList()) {
+        final secs = (_pendingMs[key] ?? 0) ~/ 1000;
+        if (secs == 0) continue;
+        final i = key.indexOf('|');
+        // subtract BEFORE awaiting so ticks during the write aren't lost
+        _pendingMs[key] = _pendingMs[key]! - secs * 1000;
+        try {
+          await db.addSeconds(key.substring(0, i), key.substring(i + 1), secs);
+        } catch (_) {
+          _pendingMs[key] = (_pendingMs[key] ?? 0) + secs * 1000;
+          rethrow;
+        }
+        wrote = true;
+      }
+      _pendingMs.removeWhere((_, v) => v <= 0);
+    } catch (e) {
+      debugPrint('TRACKER SAVE ERROR: $e'); // retried on the next flush
     }
-    _pendingMs.removeWhere((_, v) => v <= 0);
     if (wrote) dataVersion.value++;
   }
 
@@ -144,5 +168,6 @@ class Tracker {
     _flushTimer?.cancel();
     _catTimer?.cancel();
     await flush();
+    await db.releaseTracker(pid);
   }
 }

@@ -1,90 +1,184 @@
-# TimeTracker - Windows + Android + Chrome, synced with Firebase
+# Time Tracker
 
-One account (email + password) for all three:
+See how long you spend in each app and website, on **all your devices in one place**.
 
-| Part                             | What it tracks                     | Folder              |
-| -------------------------------- | ---------------------------------- | ------------------- |
-| Windows app (Flutter)            | every app in front, incl. games    | `app/`              |
-| Android app (Flutter, same code) | screen time per app (Usage Access) | `app/`              |
-| Chrome extension                 | time per website                   | `chrome_extension/` |
+| Part                  | Runs on    | What it tracks                     |
+| --------------------- | ---------- | ---------------------------------- |
+| Windows app (Flutter) | your PC    | every app you use, including games |
+| Android app (Flutter) | your phone | screen time per app                |
+| Chrome extension      | Chrome     | time per website                   |
 
-Every device uploads its own totals to Firestore. Every device can then show
-**all devices together** (or one device at a time), for Today / 7 days / 30 days.
-Sign in on a new device and the full history is fetched from the cloud.
+Sign in with the **same email and password** everywhere and the numbers come together.
 
 ---
 
-## 1. Firebase setup (5 minutes, free Spark plan is enough)
+## How it works (the flow)
 
-1. https://console.firebase.google.com -> **Add project**.
-2. **Build -> Authentication -> Get started -> Sign-in method -> Email/Password -> Enable**.
-3. **Build -> Firestore Database -> Create database** (production mode, pick a nearby region, e.g. asia-south1).
-4. Firestore -> **Rules** tab -> paste `firebase/firestore.rules` -> **Publish**.
-5. **Project settings (gear) -> General**: copy **Project ID** and **Web API Key**.
-   (If no Web API Key is shown: "Your apps" -> add a Web app -> copy the `apiKey`.)
-6. Paste them into BOTH:
-   - `app/lib/config.dart`
-   - `chrome_extension/config.js`
+```
+ Windows app           Android app           Chrome extension
+ checks the window     reads Android's       checks the active tab
+ in front every        own usage log         every minute
+ second
+      |                     |                      |
+      v                     v                      v
+ saved on the PC       (stays on the phone)   saved in the browser
+      |                     |                      |
+      +----------- sync (about every 1-2 minutes) -+
+                            |
+                            v
+                  Firebase (Firestore)
+                  one private area per account
+                            |
+      +---------------------+---------------------+
+      v                     v                     v
+ dashboard on PC      dashboard on phone     popup in Chrome
+ (all devices)        (all devices)          (all devices)
+```
 
-> The apps talk to Firebase over its REST API (no native Firebase SDK), so the
-> same code runs on Windows and Android and the extension needs no build step.
-> If you restricted the API key in Google Cloud, allow "Identity Toolkit API" and
-> "Token Service API" and do not add HTTP-referrer restrictions.
+Every device only **writes its own numbers**. Every device **reads everyone's numbers**
+and shows them together. Because nobody overwrites anybody else, syncing twice never
+counts time twice.
 
-## 2. Windows + Android app
+---
 
-Needs Flutter (stable 3.24 or newer). Windows also needs Visual Studio 2022
-("Desktop development with C++").
+## How each part tracks
+
+**Windows app**
+
+- Every second it checks which window is in front and adds the elapsed time to that app.
+- It stops counting when you are idle (no keyboard/mouse for 2 minutes, you can change it).
+- Fullscreen **games** (category _Gaming_) keep counting while idle, for gamepad play and cutscenes.
+- The lock screen is never counted.
+- Closing the window hides the app in the system tray. Only **one copy** can run and count.
+- Data is stored in a small local database (SQLite) and uploaded every minute.
+
+**Android app**
+
+- Android already records which app was on screen. The app asks for **Usage access** and reads that log.
+- Nothing runs in the background. Numbers are read and uploaded when you open the app.
+- The phone only keeps about a week of detail. Older days come from the cloud copy.
+
+**Chrome extension**
+
+- Counts the website (domain) of the active tab, only while a Chrome window is focused and you are active.
+- A tab that is playing sound keeps counting. Incognito windows are never tracked.
+- Uploads every 2 minutes.
+
+---
+
+## What gets stored in the cloud
+
+```
+users/{your id}/
+   days/{date}_{deviceId}   ->  day, deviceName, deviceType, apps { "chrome.exe": 4602, ... }  (seconds)
+   devices/{deviceId}       ->  mac, name, type (windows | android | chrome)
+   meta/categories          ->  your category choices (e.g. an app set to "Gaming")
+```
+
+Firestore rules make sure every user can read and write **only their own** folder.
+
+---
+
+## "Is this the same device?"
+
+- **Windows** id = made from the Windows MachineGuid. **Android** id = made from ANDROID_ID.
+  Logging in again or reinstalling the app on the same device gives the **same** id.
+- Chrome cannot read hardware ids, so the extension keeps a random id in its own storage.
+- The dashboard treats **same name + same type as one device**.
+  - PC / phone copies are the same usage, so the **bigger** number is kept (never added).
+  - Chrome copies come from a re-installed extension, so they are **added**.
+- Websites are a breakdown of your PC's Chrome time, so they are **not added on top** of it.
+
+---
+
+## Setup
+
+### 1. Firebase (once, free plan is enough)
+
+1. Create a project at https://console.firebase.google.com
+2. **Authentication** -> Sign-in method -> turn on **Email/Password**.
+3. **Firestore Database** -> Create database.
+4. Firestore -> **Rules** -> paste this and **Publish**:
+   ```
+   rules_version = '2';
+   service cloud.firestore {
+     match /databases/{database}/documents {
+       match /users/{uid}/{document=**} {
+         allow read, write: if request.auth != null && request.auth.uid == uid;
+       }
+     }
+   }
+   ```
+5. **Project settings -> General**: copy the **Project ID** and **Web API Key**.
+6. Paste **both** into `app/lib/config.dart` and `chrome_extension/config.js`.
+
+### 2. Windows app
+
+Needs Flutter and Visual Studio 2022 with "Desktop development with C++".
 
 ```bash
-mkdir time_tracker && cd time_tracker
 flutter create --platforms=windows,android --project-name time_tracker .
-# copy over the generated project:  app/lib  app/assets  app/pubspec.yaml
-# Windows icon: platform_icons/windows/runner/resources/app_icon.ico -> windows/runner/resources/
+# copy app/lib, app/assets, app/pubspec.yaml into the project
 flutter pub get
 flutter run -d windows
 ```
 
-### Android extras (one time)
+Release exe: `flutter build windows --release`
 
-1. Replace `android/app/src/main/kotlin/.../MainActivity.kt` with
-   `android_native/MainActivity.kt` (keep your own `package ...` line).
-2. Add the 3 permission lines from `android_native/AndroidManifest_additions.xml`
-   to `android/app/src/main/AndroidManifest.xml` (and the `xmlns:tools` attribute).
-3. Copy `platform_icons/android/app/src/main/res/*` into `android/app/src/main/res/`.
-4. `flutter run -d <your phone>` or `flutter build apk --release`.
-5. On first launch tap **Allow** in the banner and enable _Usage access_ for TimeTracker.
+### 3. Android app
 
-## 3. Chrome extension
+1. Replace `android/app/src/main/AndroidManifest.xml` with `app/android_native/AndroidManifest.xml`
+   (adds the INTERNET and usage-access permissions).
+2. Replace `android/app/src/main/kotlin/<your package>/MainActivity.kt` with
+   `app/android_native/MainActivity.kt`. Keep the first `package ...` line of your old file.
+3. Copy `app/platform_icons/android/app/src/main/res/*` into `android/app/src/main/res/`.
+4. Build the APK:
+   ```bash
+   flutter build apk --release
+   ```
+   File: `build/app/outputs/flutter-apk/app-release.apk`. Copy it to your phone and install it.
+5. Open the app, sign in, tap **Allow** and switch on _Usage access_ for Time Tracker.
 
-1. Open `chrome://extensions`, switch on **Developer mode**.
-2. **Load unpacked** -> select the `chrome_extension` folder.
-3. Click the extension icon -> sign in with the same email and password.
+### 4. Chrome extension
 
-Tip: pin it to the toolbar. The tab icon in the popup opens a bigger view.
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. **Load unpacked** and choose the `chrome_extension` folder.
+3. Click the extension icon and sign in.
 
 ---
 
-## How sync works
+## If something goes wrong
 
-- Each device writes its own document `users/{uid}/days/{day}_{deviceId}` containing
-  `{ app: seconds }`. It overwrites only its own document with absolute totals, so
-  syncing twice never double counts.
-- Windows: pushes today + yesterday every minute; the first time you sign in it
-  uploads your whole local history.
-- Android: reads the last 7 days from the OS and uploads them; older days are
-  already in the cloud from earlier syncs (phones only keep about a week).
-- Chrome: tracks the focused tab's site, uploads every 2 minutes.
-- Category changes (e.g. set an app to Gaming) are stored in the cloud too.
+| Problem                                  | Fix                                                                                            |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| No login screen / sign-in button is grey | `kFirebaseApiKey` **and** `kFirebaseProjectId` must both be filled in `config.dart`            |
+| Android says "no internet"               | `AndroidManifest.xml` is missing the INTERNET line. Replace it and reinstall                   |
+| App is missing in Usage access list      | Same file: it needs the PACKAGE_USAGE_STATS line                                               |
+| "Android setup incomplete" banner        | `MainActivity.kt` was not replaced, or its `package` line does not match                       |
+| Same device shows twice                  | Settings -> Devices -> **Merge** / Delete, or **Repair duplicates**                            |
+| Time runs too fast                       | Several copies of the app are running. End every `time_tracker.exe` in Task Manager, start one |
+| Firestore "rules are blocking access"    | Publish the rules from step 1.4                                                                |
 
-## Notes and limits
+---
 
-- Chrome counts only while a Chrome window is focused and you are active (or a tab
-  is playing audio). Incognito windows are never tracked.
-- Android: Google Play restricts `QUERY_ALL_PACKAGES`; fine for personal use,
-  but remove it if you ever publish (app names then fall back to package names).
-- Sign-in tokens are kept in the app's local database / extension storage.
-- Email addresses are not verified; password reset emails work.
-- iOS is not supported (iOS does not allow reading other apps' usage).
-- Windows: fullscreen games keep counting without keyboard input (gamepad, cutscenes),
-  and anti-cheat protected games are tracked by their window title.
+## Project layout
+
+```
+app/                       Flutter app (Windows + Android)
+  lib/main.dart            start-up, window, tray, login or dashboard
+  lib/config.dart          your Firebase keys
+  lib/services/            tracker (Windows), Android usage, local database, sync, device id
+  lib/cloud/               Firebase login + Firestore (plain REST calls)
+  lib/data/repository.dart builds the merged view of all devices
+  lib/ui/                  login, overview, apps list, settings
+  lib/tools/               one-time repair tool for duplicate devices (can be deleted)
+  android_native/          files to copy into the generated android folder
+chrome_extension/          the browser extension (plain JavaScript)
+firebase/firestore.rules   the security rules
+```
+
+## Limits
+
+- iOS is not supported (iOS does not let apps read other apps' usage).
+- Phone numbers upload only when the app is open.
+- Android's `QUERY_ALL_PACKAGES` permission is not allowed on Google Play. It is fine for a personal APK.
