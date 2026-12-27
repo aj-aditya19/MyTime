@@ -176,7 +176,8 @@ class _TimeTrackerAppState extends State<TimeTrackerApp>
     final paused = _tracker?.paused.value ?? false;
     await trayManager.setContextMenu(Menu(items: [
       MenuItem(key: 'show', label: 'Open dashboard'),
-      MenuItem(key: 'toggle', label: paused ? 'Resume tracking' : 'Pause tracking'),
+      MenuItem(
+          key: 'toggle', label: paused ? 'Resume tracking' : 'Pause tracking'),
       MenuItem.separator(),
       MenuItem(key: 'quit', label: 'Quit'),
     ]));

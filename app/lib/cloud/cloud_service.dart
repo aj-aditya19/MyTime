@@ -79,7 +79,8 @@ class CloudService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> resetPassword(String email) => api.sendPasswordReset(email.trim());
+  Future<void> resetPassword(String email) =>
+      api.sendPasswordReset(email.trim());
 
   Future<void> signOut() async {
     await _clear();
@@ -150,7 +151,8 @@ class CloudService extends ChangeNotifier {
     for (final doc in docs) {
       final key = '${doc['day']}|${doc['deviceId']}';
       final cur = latest[key];
-      if (cur == null || '${doc['updatedAt']}'.compareTo('${cur['updatedAt']}') > 0) {
+      if (cur == null ||
+          '${doc['updatedAt']}'.compareTo('${cur['updatedAt']}') > 0) {
         latest[key] = doc;
       }
     }
