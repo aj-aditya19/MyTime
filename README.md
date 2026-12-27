@@ -1,184 +1,247 @@
-# Time Tracker
+<div align="center">
 
-See how long you spend in each app and website, on **all your devices in one place**.
+<img src="app/platform_icons/icon_master_1024.png" alt="Time Tracker logo" width="120" />
 
-| Part                  | Runs on    | What it tracks                     |
-| --------------------- | ---------- | ---------------------------------- |
-| Windows app (Flutter) | your PC    | every app you use, including games |
-| Android app (Flutter) | your phone | screen time per app                |
-| Chrome extension      | Chrome     | time per website                   |
+# MyTime
 
-Sign in with the **same email and password** everywhere and the numbers come together.
+**See how long you spend in every app and website, on your PC, phone and Chrome, all in one dashboard.**
 
----
+[![Flutter](https://img.shields.io/badge/Flutter-Windows%20%2B%20Android-02569B?logo=flutter&logoColor=white)](https://flutter.dev/)
+[![Chrome](https://img.shields.io/badge/Chrome-Extension%20MV3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/)
+[![Firebase](https://img.shields.io/badge/Firebase-Auth%20%2B%20Firestore-FFCA28?logo=firebase&logoColor=black)](https://firebase.google.com/)
+[![Kotlin](https://img.shields.io/badge/Android-UsageStats%20(Kotlin)-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 
-## How it works (the flow)
+[Report a Bug](../../issues) · [Request a Feature](../../issues)
 
-```
- Windows app           Android app           Chrome extension
- checks the window     reads Android's       checks the active tab
- in front every        own usage log         every minute
- second
-      |                     |                      |
-      v                     v                      v
- saved on the PC       (stays on the phone)   saved in the browser
-      |                     |                      |
-      +----------- sync (about every 1-2 minutes) -+
-                            |
-                            v
-                  Firebase (Firestore)
-                  one private area per account
-                            |
-      +---------------------+---------------------+
-      v                     v                     v
- dashboard on PC      dashboard on phone     popup in Chrome
- (all devices)        (all devices)          (all devices)
-```
-
-Every device only **writes its own numbers**. Every device **reads everyone's numbers**
-and shows them together. Because nobody overwrites anybody else, syncing twice never
-counts time twice.
+</div>
 
 ---
 
-## How each part tracks
+## 📑 Table of Contents
+
+[Overview](#overview) · [Features](#features) · [How It Works](#how-it-works) · [Architecture](#architecture) · [Tech Stack](#tech-stack) · [Project Structure](#project-structure) · [Getting Started](#getting-started) · [Troubleshooting](#troubleshooting) · [Limits](#limits)
+
+---
+
+## Overview
+
+MyTime tracks screen time on three kinds of devices and merges everything into one view. Sign in with the **same email and password** everywhere and the numbers come together.
+
+| Part              | Runs on     | What it tracks                          |
+| ----------------- | ----------- | --------------------------------------- |
+| Windows app       | Your PC     | Every app in front, including games     |
+| Android app       | Your phone  | Screen time per app                     |
+| Chrome extension  | Chrome      | Time per website                        |
+
+The Windows and Android apps share one Flutter codebase (`app/`).
+
+---
+
+## Features
+
+| 📊 Tracking                                      | ☁️ Sync                                      | 🎯 Accuracy                                       |
+| ------------------------------------------------ | -------------------------------------------- | ------------------------------------------------- |
+| Real elapsed time, not "1 per tick"              | Email + password login (Firebase Auth)       | Stops counting when you are idle                  |
+| Idle detection (1-15 min, adjustable)            | Today / 7 days / 30 days across all devices  | Fullscreen games keep counting without input      |
+| Auto categories (Coding, Gaming, Browsing, ...)  | Full history is fetched on a new device      | Same device never shows twice                     |
+| System tray, start with Windows                  | Category changes sync too                    | Only one copy of the app can count time           |
+
+---
+
+## How It Works
+
+### The flow
+
+```mermaid
+flowchart LR
+    W["Windows app<br/>checks the front window every second"] --> L1[("Local SQLite")]
+    A["Android app<br/>reads Android's usage log"] --> S
+    C["Chrome extension<br/>checks the active tab"] --> L2[("Browser storage")]
+    L1 -->|sync every minute| S[("Firestore")]
+    L2 -->|sync every 2 min| S
+    S --> D1["PC dashboard"]
+    S --> D2["Phone dashboard"]
+    S --> D3["Chrome popup"]
+```
+
+Every device **writes only its own numbers** and **reads everyone's**. Each upload replaces the device's own record with absolute totals, so syncing twice never counts time twice.
+
+<details>
+<summary><b>🔍 How each part tracks</b></summary>
+
+<br />
 
 **Windows app**
-
-- Every second it checks which window is in front and adds the elapsed time to that app.
-- It stops counting when you are idle (no keyboard/mouse for 2 minutes, you can change it).
-- Fullscreen **games** (category _Gaming_) keep counting while idle, for gamepad play and cutscenes.
-- The lock screen is never counted.
-- Closing the window hides the app in the system tray. Only **one copy** can run and count.
-- Data is stored in a small local database (SQLite) and uploaded every minute.
+- Every second it finds the window in front and adds the real elapsed time to that app.
+- No keyboard/mouse for 2 minutes (adjustable) means idle, so counting stops.
+- Fullscreen games (category *Gaming*) keep counting while idle, for gamepad play and cutscenes.
+- The lock screen is never counted. Closing the window hides the app in the tray.
 
 **Android app**
-
-- Android already records which app was on screen. The app asks for **Usage access** and reads that log.
-- Nothing runs in the background. Numbers are read and uploaded when you open the app.
-- The phone only keeps about a week of detail. Older days come from the cloud copy.
+- Reads Android's own usage events (needs the **Usage access** permission).
+- Nothing runs in the background: data is read and uploaded when the app is open.
+- The phone keeps about a week of detail. Older days come from the cloud copy.
 
 **Chrome extension**
+- Counts the domain of the active tab while a Chrome window is focused and you are active.
+- A tab playing audio keeps counting. Incognito windows are never tracked.
 
-- Counts the website (domain) of the active tab, only while a Chrome window is focused and you are active.
-- A tab that is playing sound keeps counting. Incognito windows are never tracked.
-- Uploads every 2 minutes.
+</details>
+
+### One device = one entry
+
+- **Windows** id comes from the Windows MachineGuid, **Android** id from ANDROID_ID. Logging in again or reinstalling on the same device gives the **same** id. The extension keeps a random id in its own storage.
+- Records with the **same name and type** are shown as one device:
+  - PC / phone copies are the same usage, so the **bigger** value is kept.
+  - Chrome copies (re-installed extension) cover different time, so they are **added**.
+- Websites are part of your PC's Chrome time, so they are **not added on top** of it.
 
 ---
 
-## What gets stored in the cloud
+## Architecture
+
+### System overview
+
+```mermaid
+flowchart LR
+    W["Flutter app<br/>Windows"] -->|REST| F
+    P["Flutter app<br/>Android"] -->|REST| F
+    X["Chrome extension"] -->|REST| F
+    F["Firebase<br/>Auth + Firestore"]
+```
+
+All three talk to Firebase through plain REST calls (no native Firebase SDK), so the same code runs on Windows and Android and the extension needs no build step.
+
+### Cloud data
 
 ```
-users/{your id}/
-   days/{date}_{deviceId}   ->  day, deviceName, deviceType, apps { "chrome.exe": 4602, ... }  (seconds)
-   devices/{deviceId}       ->  mac, name, type (windows | android | chrome)
-   meta/categories          ->  your category choices (e.g. an app set to "Gaming")
+users/{uid}/
+   days/{date}_{deviceId}   day, deviceName, deviceType, apps { "chrome.exe": 4602 }   (seconds)
+   devices/{deviceId}       mac, name, type  (windows | android | chrome)
+   meta/categories          your category choices, e.g. an app set to "Gaming"
 ```
 
-Firestore rules make sure every user can read and write **only their own** folder.
+Firestore rules allow each user to read and write **only their own** `users/{uid}` folder.
 
 ---
 
-## "Is this the same device?"
+## Tech Stack
 
-- **Windows** id = made from the Windows MachineGuid. **Android** id = made from ANDROID_ID.
-  Logging in again or reinstalling the app on the same device gives the **same** id.
-- Chrome cannot read hardware ids, so the extension keeps a random id in its own storage.
-- The dashboard treats **same name + same type as one device**.
-  - PC / phone copies are the same usage, so the **bigger** number is kept (never added).
-  - Chrome copies come from a re-installed extension, so they are **added**.
-- Websites are a breakdown of your PC's Chrome time, so they are **not added on top** of it.
+- **App:** Flutter, `win32` (FFI), `sqflite_common_ffi` (SQLite), `fl_chart`, `window_manager`, `tray_manager`, `http`
+- **Android native:** Kotlin, `UsageStatsManager` over a Flutter method channel
+- **Extension:** JavaScript, Manifest V3 (service worker, alarms, idle, tabs, storage)
+- **Backend:** Firebase Authentication (email/password) and Cloud Firestore
 
 ---
 
-## Setup
+## Project Structure
+
+```
+MyTime/
+├── app/                          # Flutter app (Windows + Android)
+│   ├── lib/
+│   │   ├── main.dart             # start-up, tray, login or dashboard
+│   │   ├── config.dart           # your Firebase keys
+│   │   ├── services/             # tracker, sync, local database, device id, Android usage
+│   │   ├── cloud/                # Firebase login + Firestore (REST)
+│   │   ├── data/repository.dart  # merges all devices into one view
+│   │   ├── models/               # usage data model
+│   │   ├── ui/                   # login, overview, apps, settings
+│   │   └── tools/                # one-time duplicate repair tool (can be deleted)
+│   ├── android_native/           # AndroidManifest.xml + MainActivity.kt to copy in
+│   └── platform_icons/           # Windows and Android icons
+├── chrome_extension/             # popup, background tracker, Firebase client
+└── firebase/firestore.rules      # security rules
+```
+
+---
+
+## Getting Started
+
+**Prerequisites:** Flutter SDK, a Firebase project, Chrome. Windows build also needs Visual Studio 2022 with *Desktop development with C++*.
 
 ### 1. Firebase (once, free plan is enough)
 
-1. Create a project at https://console.firebase.google.com
-2. **Authentication** -> Sign-in method -> turn on **Email/Password**.
-3. **Firestore Database** -> Create database.
-4. Firestore -> **Rules** -> paste this and **Publish**:
-   ```
-   rules_version = '2';
-   service cloud.firestore {
-     match /databases/{database}/documents {
-       match /users/{uid}/{document=**} {
-         allow read, write: if request.auth != null && request.auth.uid == uid;
-       }
-     }
-   }
-   ```
-5. **Project settings -> General**: copy the **Project ID** and **Web API Key**.
+1. Create a project at the [Firebase console](https://console.firebase.google.com).
+2. **Authentication** → Sign-in method → enable **Email/Password**.
+3. **Firestore Database** → Create database.
+4. Firestore → **Rules** → paste `firebase/firestore.rules` → **Publish**.
+5. **Project settings → General**: copy the **Project ID** and **Web API Key**.
 6. Paste **both** into `app/lib/config.dart` and `chrome_extension/config.js`.
+
+<details>
+<summary><b>⚙️ Config files</b></summary>
+
+<br />
+
+```dart
+// app/lib/config.dart
+const kFirebaseApiKey = 'YOUR_WEB_API_KEY';
+const kFirebaseProjectId = 'YOUR_PROJECT_ID';
+```
+
+```js
+// chrome_extension/config.js
+export const API_KEY = 'YOUR_WEB_API_KEY';
+export const PROJECT_ID = 'YOUR_PROJECT_ID';
+```
+
+Both values are required. If one is missing, the login buttons stay disabled.
+
+</details>
 
 ### 2. Windows app
 
-Needs Flutter and Visual Studio 2022 with "Desktop development with C++".
-
 ```bash
-flutter create --platforms=windows,android --project-name time_tracker .
-# copy app/lib, app/assets, app/pubspec.yaml into the project
+cd app
+flutter create --platforms=windows,android --project-name time_tracker .   # first time only
 flutter pub get
 flutter run -d windows
 ```
 
-Release exe: `flutter build windows --release`
+Release build: `flutter build windows --release`
 
 ### 3. Android app
 
-1. Replace `android/app/src/main/AndroidManifest.xml` with `app/android_native/AndroidManifest.xml`
-   (adds the INTERNET and usage-access permissions).
-2. Replace `android/app/src/main/kotlin/<your package>/MainActivity.kt` with
-   `app/android_native/MainActivity.kt`. Keep the first `package ...` line of your old file.
-3. Copy `app/platform_icons/android/app/src/main/res/*` into `android/app/src/main/res/`.
-4. Build the APK:
+1. Replace `android/app/src/main/AndroidManifest.xml` with `app/android_native/AndroidManifest.xml` (adds the **INTERNET** and usage-access permissions).
+2. Replace `MainActivity.kt` in `android/app/src/main/kotlin/<your package>/` with `app/android_native/MainActivity.kt` (keep your own `package` line).
+3. Build and install:
    ```bash
    flutter build apk --release
    ```
-   File: `build/app/outputs/flutter-apk/app-release.apk`. Copy it to your phone and install it.
-5. Open the app, sign in, tap **Allow** and switch on _Usage access_ for Time Tracker.
+   APK: `build/app/outputs/flutter-apk/app-release.apk`
+4. Open the app, sign in, tap **Allow**, and switch on *Usage access* for the app.
 
 ### 4. Chrome extension
 
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. **Load unpacked** and choose the `chrome_extension` folder.
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. **Load unpacked** → select the `chrome_extension` folder.
 3. Click the extension icon and sign in.
 
 ---
 
-## If something goes wrong
+## Troubleshooting
 
-| Problem                                  | Fix                                                                                            |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| No login screen / sign-in button is grey | `kFirebaseApiKey` **and** `kFirebaseProjectId` must both be filled in `config.dart`            |
-| Android says "no internet"               | `AndroidManifest.xml` is missing the INTERNET line. Replace it and reinstall                   |
-| App is missing in Usage access list      | Same file: it needs the PACKAGE_USAGE_STATS line                                               |
-| "Android setup incomplete" banner        | `MainActivity.kt` was not replaced, or its `package` line does not match                       |
-| Same device shows twice                  | Settings -> Devices -> **Merge** / Delete, or **Repair duplicates**                            |
-| Time runs too fast                       | Several copies of the app are running. End every `time_tracker.exe` in Task Manager, start one |
-| Firestore "rules are blocking access"    | Publish the rules from step 1.4                                                                |
+| Problem                                         | Fix                                                                                       |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Login buttons are grey                          | Fill **both** `kFirebaseApiKey` and `kFirebaseProjectId` in `config.dart`                 |
+| Android: `Failed host lookup` / no internet     | `AndroidManifest.xml` has no INTERNET permission. Replace it and reinstall                |
+| App missing from the Usage access list          | The manifest also needs `PACKAGE_USAGE_STATS` (it is in the provided file)                |
+| "Android setup incomplete" banner               | `MainActivity.kt` was not replaced, or its `package` line does not match your project     |
+| Firestore "rules are blocking access"           | Publish the rules from step 1.4                                                           |
+| A device appears twice                          | Settings → Devices → **Merge**, or run **Repair duplicates**                              |
+| Time runs too fast                              | Several copies of the app are running. End all `time_tracker.exe` in Task Manager, start one |
 
 ---
-
-## Project layout
-
-```
-app/                       Flutter app (Windows + Android)
-  lib/main.dart            start-up, window, tray, login or dashboard
-  lib/config.dart          your Firebase keys
-  lib/services/            tracker (Windows), Android usage, local database, sync, device id
-  lib/cloud/               Firebase login + Firestore (plain REST calls)
-  lib/data/repository.dart builds the merged view of all devices
-  lib/ui/                  login, overview, apps list, settings
-  lib/tools/               one-time repair tool for duplicate devices (can be deleted)
-  android_native/          files to copy into the generated android folder
-chrome_extension/          the browser extension (plain JavaScript)
-firebase/firestore.rules   the security rules
-```
 
 ## Limits
 
 - iOS is not supported (iOS does not let apps read other apps' usage).
-- Phone numbers upload only when the app is open.
-- Android's `QUERY_ALL_PACKAGES` permission is not allowed on Google Play. It is fine for a personal APK.
+- Phone data uploads only while the app is open.
+- `QUERY_ALL_PACKAGES` is not allowed on Google Play. It is fine for a personal APK.
+
+---
+
+## Author
+
+Built by [**aj-aditya19**](https://github.com/aj-aditya19).
